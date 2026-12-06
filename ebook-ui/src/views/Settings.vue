@@ -2,6 +2,7 @@
 import { ref, onMounted, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import request, { clearAccessToken, getAccessToken, setAccessToken } from '@/api/request';
+import { useVoiceCatalogStore } from '@/stores/voiceCatalogStore';
 
 interface AiConfig {
   id?: number;
@@ -33,6 +34,7 @@ interface FishModelCatalog {
 }
 
 const route = useRoute();
+const voiceCatalogStore = useVoiceCatalogStore();
 const activeTab = ref<'ai' | 'tts' | 'access'>('ai');
 const accessTokenDraft = ref('');
 const accessTokenSaved = ref(false);
@@ -283,6 +285,7 @@ const saveTtsConfig = async () => {
       showToast('TTS 配置创建成功');
     }
     closeTtsModal();
+    voiceCatalogStore.invalidateProviders();
     await fetchTtsConfigs();
   } catch (error: any) {
     showToast(error.message || '保存 TTS 配置失败', 'error');
@@ -306,6 +309,7 @@ const deleteTtsConfig = async (id: number) => {
   if (!confirm('确定要永久删除此条 TTS 配置吗？')) return;
   try {
     await request.delete(`/settings/tts/${id}`);
+    voiceCatalogStore.invalidateProviders();
     showToast('TTS 配置已删除');
     await fetchTtsConfigs();
   } catch (error: any) {
@@ -316,6 +320,7 @@ const deleteTtsConfig = async (id: number) => {
 const activateTtsConfig = async (id: number) => {
   try {
     await request.post(`/settings/tts/${id}/active`);
+    voiceCatalogStore.invalidateProviders();
     showToast('TTS 配置已成功激活');
     await fetchTtsConfigs();
   } catch (error: any) {

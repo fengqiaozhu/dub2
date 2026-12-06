@@ -1,5 +1,6 @@
 const providerRegistry = require('./providerRegistry');
 const providerConfigService = require('./providerConfigService');
+const ttsVoiceCache = require('./ttsVoiceCache');
 const { normalizeIntent } = require('./ttsIntent');
 const { planForProvider } = require('./ttsPlanner');
 const {
@@ -26,13 +27,26 @@ function matchesStatus(voice, status) {
 }
 
 class TtsService {
-  async getProviders() {
+  invalidateCache(options = {}) {
+    ttsVoiceCache.invalidate(options);
+  }
+
+  async getProviders({ refresh = false } = {}) {
     const providers = providerRegistry.list();
-    const statuses = await this.getProviderStatuses();
+    const statuses = await this.getProviderStatuses({ refresh });
     return providerConfigService.buildProviderGroups(providers, statuses);
   }
 
-  async getProviderStatuses() {
+  async getProviderStatuses({ refresh = false } = {}) {
+    const { value } = await ttsVoiceCache.getOrLoad(
+      'provider_statuses',
+      { ttlMs: ttsVoiceCache.statusTtlMs, refresh: Boolean(refresh) },
+      () => this._fetchProviderStatuses()
+    );
+    return value;
+  }
+
+  async _fetchProviderStatuses() {
     const providers = providerRegistry.list();
     const statuses = await Promise.all(providers.map(async (provider) => {
       const providerInstance = providerRegistry.get(provider.provider);
@@ -86,16 +100,60 @@ class TtsService {
 
   async listVoices(params = {}) {
     const kind = params.kind || 'all';
+    const refresh = Boolean(params.refresh);
     if (kind === 'clone' || kind === 'custom') {
-      return this.syncProviderCloneVoices(params);
+      return this.syncProviderCloneVoices({ ...params, refresh });
     }
 
-    const provider = this.getProvider(params.provider || 'mosi');
-    return provider.listVoices(params);
+    const providerId = params.provider || 'mosi';
+    const provider = this.getProvider(providerId);
+    const limit = Math.max(1, parseInt(params.limit, 10) || 50);
+    const offset = Math.max(0, parseInt(params.offset, 10) || 0);
+    const status = params.status || '';
+    const cacheKey = `voices:${providerId}:${kind}:${limit}:${offset}:${status}`;
+    const ttlMs = kind === 'system'
+      ? ttsVoiceCache.systemVoiceTtlMs
+      : ttsVoiceCache.voiceTtlMs;
+
+    const { value, cached } = await ttsVoiceCache.getOrLoad(
+      cacheKey,
+      { ttlMs, refresh },
+      () => provider.listVoices({ ...params, kind, limit, offset, status: params.status })
+    );
+    return {
+      ...value,
+      cached
+    };
   }
 
   async syncProviderCloneVoices(params = {}) {
     const providerId = params.provider || 'mosi';
+    const refresh = Boolean(params.refresh);
+    const cacheKey = `clone:${providerId}`;
+
+    const { value: syncedData, cached } = await ttsVoiceCache.getOrLoad(
+      cacheKey,
+      { ttlMs: ttsVoiceCache.voiceTtlMs, refresh },
+      () => this._fetchAndSyncProviderCloneVoices(providerId)
+    );
+
+    const filtered = syncedData.voices.filter((voice) => matchesStatus(voice, params.status));
+    const limit = Math.max(1, parseInt(params.limit, 10) || 50);
+    const resultOffset = Math.max(0, parseInt(params.offset, 10) || 0);
+
+    return {
+      provider: providerId,
+      kind: 'clone',
+      voices: filtered.slice(resultOffset, resultOffset + limit),
+      total: filtered.length,
+      page_size: limit,
+      offset: resultOffset,
+      cached,
+      synced: syncedData.synced
+    };
+  }
+
+  async _fetchAndSyncProviderCloneVoices(providerId = 'mosi') {
     const provider = this.getProvider(providerId);
     const pageSize = 100;
     let offset = 0;
@@ -167,17 +225,8 @@ class TtsService {
 
     await providerVoiceRepository.deleteMissingForProvider(providerId, confirmedVoiceIds);
 
-    const filtered = syncedVoices.filter((voice) => matchesStatus(voice, params.status));
-    const limit = Math.max(1, parseInt(params.limit, 10) || 50);
-    const resultOffset = Math.max(0, parseInt(params.offset, 10) || 0);
-
     return {
-      provider: providerId,
-      kind: 'clone',
-      voices: filtered.slice(resultOffset, resultOffset + limit),
-      total: filtered.length,
-      page_size: limit,
-      offset: resultOffset,
+      voices: syncedVoices,
       synced: {
         confirmed: confirmedVoiceIds.length,
         deleted_missing: true
@@ -186,8 +235,11 @@ class TtsService {
   }
 
   async cloneVoice(params = {}) {
-    const provider = this.getProvider(params.provider || 'mosi');
-    return provider.cloneVoice(params);
+    const providerId = params.provider || 'mosi';
+    const provider = this.getProvider(providerId);
+    const result = await provider.cloneVoice(params);
+    ttsVoiceCache.invalidate({ provider: providerId, scope: 'voices' });
+    return result;
   }
 
   async deleteVoice({ provider, voiceId }) {
@@ -195,7 +247,9 @@ class TtsService {
     if (typeof providerInstance.deleteVoice !== 'function') {
       return { skipped: true, reason: `${provider} does not support remote voice deletion` };
     }
-    return providerInstance.deleteVoice(voiceId);
+    const result = await providerInstance.deleteVoice(voiceId);
+    ttsVoiceCache.invalidate({ provider, scope: 'voices' });
+    return result;
   }
 
   async synthesize(params = {}) {

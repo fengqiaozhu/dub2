@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import AudioTrack from '@/components/common/AudioTrack.vue';
 import request, { toMediaUrl } from '@/api/request';
-import { fetchTtsVoicePage, fetchVoiceProfilePage } from '@/api/voices';
+import { useVoiceCatalogStore } from '@/stores/voiceCatalogStore';
+import type { VoiceUsage } from '@/stores/voiceCatalogCache';
 
 type TabId = 'assets' | 'platform';
 type BindingPayload = {
@@ -14,36 +15,9 @@ type BindingPayload = {
   display_name?: string;
   status?: string;
 };
-type VoiceFavorite = {
-  favorite_key: string;
-  provider?: string | null;
-  provider_voice_id?: string | null;
-  voice_source: 'system' | 'clone';
-  voice_profile_id?: number | null;
-};
-type VoiceUsage = {
-  provider?: string | null;
-  provider_voice_id?: string | null;
-  voice_id?: string | null;
-  voice_source?: 'system' | 'clone' | null;
-  voice_profile_id?: number | null;
-  role_count: number;
-  dialogue_count: number;
-  chapter_count: number;
-};
-type ProviderStatus = {
-  provider: string;
-  synthesis_available: boolean;
-  reason?: string | null;
-};
 type ProviderProjection = {
   provider: string;
   status?: string;
-};
-type PageState = {
-  offset: number;
-  hasMore: boolean;
-  loading: boolean;
 };
 
 const props = defineProps<{
@@ -58,25 +32,25 @@ const emit = defineEmits<{
   close: [];
 }>();
 
+const voiceCatalogStore = useVoiceCatalogStore();
+
 const activeTab = ref<TabId>('assets');
 const searchQuery = ref('');
 const providerFilter = ref('all');
-const assetVoices = ref<any[]>([]);
-const platformVoices = ref<any[]>([]);
-const providers = ref<any[]>([]);
-const providerStatuses = ref<Record<string, ProviderStatus>>({});
-const favorites = ref<VoiceFavorite[]>([]);
-const voiceUsage = ref<VoiceUsage[]>([]);
-const loadingAssets = ref(false);
-const loadingPlatform = ref(false);
-const loadingMeta = ref(false);
-const loadingMoreAssets = ref(false);
-const loadingMorePlatform = ref(false);
+const refreshing = ref(false);
 const pendingBinding = ref<BindingPayload | null>(null);
 const playingId = ref<string | null>(null);
-const assetPageState = ref<PageState>({ offset: 0, hasMore: true, loading: false });
-const platformPageStates = ref<Record<string, PageState>>({});
-const VOICE_PAGE_LIMIT = 60;
+
+const assetVoices = computed(() => voiceCatalogStore.assetVoices);
+const platformVoices = computed(() => voiceCatalogStore.platformVoices);
+const providers = computed(() => voiceCatalogStore.providers);
+const providerStatuses = computed(() => voiceCatalogStore.providerStatuses);
+const favorites = computed(() => voiceCatalogStore.favorites);
+const voiceUsage = computed(() => voiceCatalogStore.getVoiceUsageForBook(props.bookId));
+const loadingAssets = computed(() => voiceCatalogStore.loadingAssets);
+const loadingPlatform = computed(() => voiceCatalogStore.loadingPlatform);
+const loadingMoreAssets = computed(() => voiceCatalogStore.loadingMoreAssets);
+const loadingMorePlatform = computed(() => voiceCatalogStore.loadingMorePlatform);
 
 const profileKey = (profileId: string | number) => `profile:${profileId}`;
 const providerVoiceKey = (provider: string, source: string, providerVoiceId: string) => `${provider || 'mosi'}:${source || 'clone'}:${providerVoiceId}`;
@@ -213,166 +187,27 @@ const voiceAudioSrc = (voice: any) => {
   return src.startsWith('/') ? toMediaUrl(src) : src;
 };
 
-const fetchProviders = async () => {
-  try {
-    const [res, statusRes]: any[] = await Promise.all([
-      request.get('/tts/providers'),
-      request.get('/tts/providers/status').catch(() => ({ data: [] })),
-    ]);
-    providers.value = res.data || [];
-    providerStatuses.value = Object.fromEntries((statusRes.data || []).map((status: ProviderStatus) => [status.provider, status]));
-  } catch (error) {
-    providers.value = [];
-    providerStatuses.value = {};
-  }
-};
-
-const fetchAssets = async () => {
-  loadingAssets.value = true;
-  assetVoices.value = [];
-  assetPageState.value = { offset: 0, hasMore: true, loading: false };
-  try {
-    await loadMoreAssets();
-  } catch (error) {
-    console.error('Failed to fetch voice profiles:', error);
-    assetVoices.value = [];
-  } finally {
-    loadingAssets.value = false;
-  }
-};
-
-const mapVoice = (voice: any, kind: 'system' | 'clone') => ({
-  ...voice,
-  provider: voice.provider || 'mosi',
-  provider_voice_id: voice.provider_voice_id || voice.voice_id || voice.voiceId || voice.id,
-  name: voice.name || voice.voiceName || '未命名',
-  kind,
-  status: voice.status || (kind === 'system' ? 'ACTIVE' : 'UNKNOWN'),
-});
-
-const providerKindKey = (provider: string, kind: 'system' | 'clone') => `${provider}:${kind}`;
-
-const currentProviderIds = () => (
-  providers.value.length > 0
-    ? providers.value.map((provider) => provider.provider).filter(Boolean)
-    : ['mosi']
-);
-
-const loadMoreAssets = async () => {
-  const state = assetPageState.value;
-  if (state.loading || !state.hasMore) return;
-  state.loading = true;
-  loadingMoreAssets.value = true;
-  try {
-    const page = await fetchVoiceProfilePage({ limit: VOICE_PAGE_LIMIT, offset: state.offset });
-    assetVoices.value.push(...page.profiles);
-    state.offset = page.nextOffset;
-    state.hasMore = page.hasMore;
-  } finally {
-    state.loading = false;
-    loadingMoreAssets.value = false;
-  }
-};
-
-const fetchPlatform = async () => {
-  loadingPlatform.value = true;
-  platformVoices.value = [];
-  platformPageStates.value = {};
-  currentProviderIds().forEach((provider) => {
-    (['system', 'clone'] as const).forEach((kind) => {
-      platformPageStates.value[providerKindKey(provider, kind)] = {
-        offset: 0,
-        hasMore: true,
-        loading: false,
-      };
-    });
-  });
-  try {
-    await loadMorePlatform();
-  } catch (error) {
-    console.error('Failed to fetch platform voices:', error);
-    platformVoices.value = [];
-  } finally {
-    loadingPlatform.value = false;
-  }
-};
-
-const loadMorePlatform = async () => {
-  if (loadingMorePlatform.value) return;
-  const targets = currentProviderIds().flatMap((provider) => (
-    (['system', 'clone'] as const).map((kind) => ({ provider, kind }))
-  )).filter(({ provider, kind }) => {
-    const state = platformPageStates.value[providerKindKey(provider, kind)];
-    return state?.hasMore && !state.loading;
-  });
-
-  if (targets.length === 0) return;
-  loadingMorePlatform.value = true;
-  try {
-    const pages = await Promise.all(targets.map(async ({ provider, kind }) => {
-      const key = providerKindKey(provider, kind);
-      const state = platformPageStates.value[key];
-      state.loading = true;
-      try {
-        const page = await fetchTtsVoicePage({
-          provider,
-          kind,
-          limit: VOICE_PAGE_LIMIT,
-          offset: state.offset,
-        });
-        state.offset = page.nextOffset;
-        state.hasMore = page.hasMore;
-        return page.voices.map((voice: any) => mapVoice({ ...voice, provider }, kind));
-      } catch (error) {
-        console.warn(`Failed to fetch ${provider} ${kind} voices:`, error);
-        state.hasMore = false;
-        return [];
-      } finally {
-        state.loading = false;
-      }
-    }));
-    platformVoices.value.push(...pages.flat());
-  } finally {
-    loadingMorePlatform.value = false;
-  }
-};
-
 const handleAssetScroll = (event: Event) => {
   const el = event.currentTarget as HTMLElement;
   if (el.scrollTop + el.clientHeight >= el.scrollHeight - 80) {
-    loadMoreAssets();
+    voiceCatalogStore.loadMoreAssets();
   }
 };
 
 const handlePlatformScroll = (event: Event) => {
   const el = event.currentTarget as HTMLElement;
   if (el.scrollTop + el.clientHeight >= el.scrollHeight - 80) {
-    loadMorePlatform();
+    voiceCatalogStore.loadMorePlatformVoices();
   }
 };
 
-const fetchFavorites = async () => {
+const refreshVoices = async () => {
+  if (refreshing.value) return;
+  refreshing.value = true;
   try {
-    const res: any = await request.get('/tts/voice-favorites');
-    favorites.value = res.data || [];
-  } catch (error) {
-    console.error('Failed to fetch voice favorites:', error);
-    favorites.value = [];
-  }
-};
-
-const fetchVoiceUsage = async () => {
-  if (!props.bookId) {
-    voiceUsage.value = [];
-    return;
-  }
-
-  try {
-    const res: any = await request.get(`/books/${props.bookId}/voice-usage`);
-    voiceUsage.value = res.data || [];
-  } catch (error) {
-    console.error('Failed to fetch voice usage:', error);
-    voiceUsage.value = [];
+    await voiceCatalogStore.ensurePickerData(props.bookId, { force: true });
+  } finally {
+    refreshing.value = false;
   }
 };
 
@@ -381,7 +216,7 @@ const toggleAssetFavorite = async (profile: any) => {
   try {
     if (isFavoriteKey(key)) {
       await request.delete('/tts/voice-favorites', { params: { voice_profile_id: profile.id } });
-      favorites.value = favorites.value.filter((favorite) => favorite.favorite_key !== key);
+      voiceCatalogStore.setFavorites(favorites.value.filter((favorite) => favorite.favorite_key !== key));
       return;
     }
     const res: any = await request.post('/tts/voice-favorites', {
@@ -389,7 +224,7 @@ const toggleAssetFavorite = async (profile: any) => {
       voice_source: 'clone',
       name_snapshot: profile.name,
     });
-    favorites.value = [res.data, ...favorites.value.filter((favorite) => favorite.favorite_key !== key)];
+    voiceCatalogStore.setFavorites([res.data, ...favorites.value.filter((favorite) => favorite.favorite_key !== key)]);
   } catch (error) {
     console.error('Failed to toggle voice favorite:', error);
   }
@@ -406,7 +241,7 @@ const togglePlatformFavorite = async (voice: any) => {
           voice_source: voice.kind,
         },
       });
-      favorites.value = favorites.value.filter((favorite) => favorite.favorite_key !== key);
+      voiceCatalogStore.setFavorites(favorites.value.filter((favorite) => favorite.favorite_key !== key));
       return;
     }
     const res: any = await request.post('/tts/voice-favorites', {
@@ -416,7 +251,7 @@ const togglePlatformFavorite = async (voice: any) => {
       voice_profile_id: voice.voice_profile_id || null,
       name_snapshot: voice.name,
     });
-    favorites.value = [res.data, ...favorites.value.filter((favorite) => favorite.favorite_key !== key)];
+    voiceCatalogStore.setFavorites([res.data, ...favorites.value.filter((favorite) => favorite.favorite_key !== key)]);
   } catch (error) {
     console.error('Failed to toggle voice favorite:', error);
   }
@@ -477,13 +312,7 @@ watch(() => props.visible, async (visible) => {
   }
   pendingBinding.value = null;
   searchQuery.value = '';
-  loadingMeta.value = true;
-  try {
-    await fetchProviders();
-    await Promise.all([fetchFavorites(), fetchVoiceUsage(), fetchAssets(), fetchPlatform()]);
-  } finally {
-    loadingMeta.value = false;
-  }
+  await voiceCatalogStore.ensurePickerData(props.bookId);
 });
 
 watch(activeTab, () => {
@@ -512,7 +341,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
                 <p class="modal-sub mono-text">为「{{ title }}」绑定音色资产或平台音色</p>
               </div>
             </div>
-            <button class="close-btn" @click="handleClose">×</button>
+            <div class="header-actions">
+              <button
+                type="button"
+                class="refresh-btn mono-text"
+                :disabled="refreshing || loadingAssets || loadingPlatform"
+                title="从服务端重新同步音色列表"
+                @click="refreshVoices"
+              >
+                {{ refreshing ? '刷新中…' : '刷新音色' }}
+              </button>
+              <button class="close-btn" @click="handleClose">×</button>
+            </div>
           </div>
 
           <div class="tab-bar">
@@ -679,6 +519,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
 .modal-fade-enter-from, .modal-fade-leave-to { opacity: 0; transform: scale(.96) translateY(-6px); }
 .modal-header { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--border-color); flex-shrink: 0; background: linear-gradient(135deg, rgba(0,212,170,.05) 0%, transparent 60%); }
 .header-left { display: flex; align-items: center; gap: 12px; }
+.header-actions { display: flex; align-items: center; gap: 8px; }
+.refresh-btn { height: 28px; padding: 0 10px; background: transparent; border: 1px solid var(--border-color); border-radius: var(--radius-sm, 4px); color: var(--text-secondary); font-size: 11px; cursor: pointer; transition: all .18s; white-space: nowrap; }
+.refresh-btn:hover:not(:disabled) { border-color: var(--accent-cyan); color: var(--accent-cyan); background: rgba(0,212,170,.08); }
+.refresh-btn:disabled { opacity: .5; cursor: not-allowed; }
 .hdr-icon { font-size: 20px; color: var(--accent-cyan); }
 .modal-title { font-size: 15px; font-weight: 600; color: var(--text-primary); margin: 0; }
 .modal-sub { font-size: 11px; color: var(--text-muted); margin: 2px 0 0; }

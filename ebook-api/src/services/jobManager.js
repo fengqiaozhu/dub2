@@ -2,6 +2,7 @@ const path = require('path');
 const Bree = require('bree');
 const { v4: uuidv4 } = require('uuid');
 const { jobRepository } = require('../repositories');
+const ttsVoiceCache = require('./tts/ttsVoiceCache');
 
 const WORKER_CANCEL_GRACE_MS = 500;
 
@@ -48,6 +49,9 @@ class JobManager {
               progress: 100,
               result: data.result
             });
+            if (typeof data.jobName === 'string' && (data.jobName.startsWith('tts_clone-') || data.jobName.startsWith('mosi_clone-'))) {
+              ttsVoiceCache.invalidate({ provider: data.result?.provider, scope: 'voices' });
+            }
             console.log(`[JobManager] Job ${data.jobId} done.`);
             this.bree.remove(data.jobName).catch((error) => {
               console.warn(`[JobManager] Could not deregister finished job ${data.jobName}:`, error.message);

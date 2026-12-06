@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import request, { toMediaUrl, UPLOAD_TIMEOUT } from '@/api/request';
 import AudioTrack from '@/components/common/AudioTrack.vue';
 import { fetchTtsVoicePage, fetchVoiceProfilePage } from '@/api/voices';
+import { useVoiceCatalogStore } from '@/stores/voiceCatalogStore';
 
 type TabId = 'assets' | 'providerVoices' | 'jobs' | 'capabilities';
 type Status = 'ACTIVE' | 'PENDING' | 'RUNNING' | 'DONE' | 'FAILED' | 'UNKNOWN';
@@ -136,6 +137,7 @@ type DetailItem =
   | { type: 'job'; data: Job }
   | null;
 
+const voiceCatalogStore = useVoiceCatalogStore();
 const activeTab = ref<TabId>('assets');
 const query = ref('');
 const selectedProvider = ref('all');
@@ -436,8 +438,10 @@ const currentProviderIds = () => (
     .filter(Boolean)
 );
 
-const fetchProviders = async () => {
-  const res: any = await request.get('/tts/providers');
+const fetchProviders = async (force = false) => {
+  const res: any = await request.get('/tts/providers', {
+    params: force ? { refresh: 'true' } : undefined,
+  });
   providers.value = res.data || [];
   providerStatuses.value = Object.fromEntries(
     providers.value
@@ -451,8 +455,9 @@ const refreshProviderRuntime = async () => {
   balanceLoading.value = true;
   configActionError.value = '';
   try {
-    await fetchProviders();
-    await fetchPlatformVoices();
+    voiceCatalogStore.invalidateAll();
+    await fetchProviders(true);
+    await fetchPlatformVoices(true);
   } catch (error) {
     console.error('Failed to refresh provider runtime:', error);
     configActionError.value = '刷新平台配置失败，请检查 API 服务状态';
@@ -467,9 +472,10 @@ const activateProviderConfig = async (provider: TtsProvider, config: TtsProvider
   configActionError.value = '';
   try {
     await request.post(`/settings/tts/${config.id}/active`);
+    voiceCatalogStore.invalidateProviders();
     selectedProvider.value = provider.provider;
-    await fetchProviders();
-    await fetchPlatformVoices();
+    await fetchProviders(true);
+    await fetchPlatformVoices(true);
   } catch (error: any) {
     console.error('Failed to activate TTS configuration:', error);
     configActionError.value = error?.response?.data?.error || '激活配置失败';
@@ -513,7 +519,7 @@ const fetchFavorites = async () => {
   }
 };
 
-const fetchPlatformVoices = async () => {
+const fetchPlatformVoices = async (force = false) => {
   const token = ++providerVoiceReloadToken;
   const nextStates: Record<string, PageState> = {};
   currentProviderIds().forEach((provider) => {
@@ -528,7 +534,7 @@ const fetchPlatformVoices = async () => {
     const pages = await Promise.all(currentProviderIds().flatMap((provider) => (
       (['system', 'clone'] as const).map(async (kind) => {
         try {
-          const page = await fetchTtsVoicePage({ provider, kind, limit: VOICE_PAGE_LIMIT, offset: 0 });
+          const page = await fetchTtsVoicePage({ provider, kind, limit: VOICE_PAGE_LIMIT, offset: 0, refresh: force });
           return { provider, kind, page };
         } catch (error) {
           console.warn(`Failed to fetch ${provider} ${kind} voices:`, error);
@@ -623,6 +629,7 @@ const toggleProfileFavorite = async (profile: VoiceProfile) => {
     if (isFavoriteKey(key)) {
       await request.delete('/tts/voice-favorites', { params: { voice_profile_id: profile.id } });
       favorites.value = favorites.value.filter((favorite) => favorite.favorite_key !== key);
+      voiceCatalogStore.setFavorites(favorites.value);
       return;
     }
 
@@ -632,6 +639,7 @@ const toggleProfileFavorite = async (profile: VoiceProfile) => {
       name_snapshot: profile.name,
     });
     favorites.value = [res.data, ...favorites.value.filter((favorite) => favorite.favorite_key !== key)];
+    voiceCatalogStore.setFavorites(favorites.value);
   } catch (error) {
     console.error('Failed to toggle voice favorite:', error);
   }
@@ -645,6 +653,8 @@ const deleteProfile = async (profile: VoiceProfile) => {
   deletingProfileId.value = profile.id;
   try {
     await request.delete(`/tts/voice-profiles/${profile.id}`);
+    voiceCatalogStore.invalidateVoices();
+    voiceCatalogStore.invalidateFavorites();
     voiceProfiles.value = voiceProfiles.value.filter((item) => item.id !== profile.id);
     platformVoices.value = platformVoices.value.filter((voice) => voice.voice_profile_id !== profile.id);
     favorites.value = favorites.value.filter((favorite) => favorite.voice_profile_id !== profile.id);
@@ -725,7 +735,8 @@ const trackCloneJob = (jobId: string, profileId?: number) => {
           cloningProfileIds.value = done;
         }
         if (job.status === 'DONE') {
-          await Promise.all([fetchVoiceProfiles(), fetchPlatformVoices(), fetchFavorites()]);
+          voiceCatalogStore.invalidateVoices();
+          await Promise.all([fetchVoiceProfiles(), fetchPlatformVoices(true), fetchFavorites()]);
         }
       }
     } catch (error) {
@@ -795,7 +806,8 @@ const submitClonePicker = async () => {
     )));
     clonePickerVisible.value = false;
     clonePickerProfiles.value = [];
-    await Promise.all([fetchVoiceProfiles(), fetchPlatformVoices(), fetchCloneJobs()]);
+    voiceCatalogStore.invalidateVoices();
+    await Promise.all([fetchVoiceProfiles(), fetchPlatformVoices(true), fetchCloneJobs()]);
   } catch (error) {
     console.error('Failed to clone voice profile:', error);
     setProfilesCloning(targets, false);
@@ -826,6 +838,7 @@ const toggleProviderVoiceFavorite = async (voice: ProviderVoice) => {
         },
       });
       favorites.value = favorites.value.filter((favorite) => favorite.favorite_key !== key);
+      voiceCatalogStore.setFavorites(favorites.value);
       return;
     }
 
@@ -837,6 +850,7 @@ const toggleProviderVoiceFavorite = async (voice: ProviderVoice) => {
       name_snapshot: voiceName(voice),
     });
     favorites.value = [res.data, ...favorites.value.filter((favorite) => favorite.favorite_key !== key)];
+    voiceCatalogStore.setFavorites(favorites.value);
   } catch (error) {
     console.error('Failed to toggle voice favorite:', error);
   }
@@ -932,6 +946,7 @@ const submitUpload = async () => {
       headers: { 'Content-Type': 'multipart/form-data' },
       timeout: UPLOAD_TIMEOUT,
     });
+    voiceCatalogStore.invalidateVoices();
     closeUpload();
     await refreshAll();
     activeTab.value = shouldClone ? 'jobs' : 'assets';

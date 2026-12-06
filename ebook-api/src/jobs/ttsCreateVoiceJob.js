@@ -55,7 +55,7 @@ const isCancelled = registerCancelHandler();
         }
       });
       try {
-        await ttsService.syncProviderCloneVoices({ provider: params.provider || 'mosi' });
+        await ttsService.syncProviderCloneVoices({ provider: params.provider || 'mosi', refresh: true });
       } catch (syncError) {
         console.warn(`[ttsCreateVoiceJob] Failed to sync ${params.provider || 'mosi'} voices after clone:`, syncError.message);
       }

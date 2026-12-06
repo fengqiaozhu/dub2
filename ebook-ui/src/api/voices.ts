@@ -11,14 +11,18 @@ export async function fetchTtsVoicePage({
   kind,
   limit = DEFAULT_PAGE_LIMIT,
   offset = 0,
+  refresh = false,
 }: {
   provider: string;
   kind: VoiceKind;
   limit?: number;
   offset?: number;
+  refresh?: boolean;
 }) {
+  const params: Record<string, any> = { provider, kind, limit, offset };
+  if (refresh) params.refresh = 'true';
   const res: any = await request.get('/tts/voices', {
-    params: { provider, kind, limit, offset },
+    params,
   });
   const data = normalizeVoicePage(res);
   const voices = (data.voices || []).map((voice: any) => ({

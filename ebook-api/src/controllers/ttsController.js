@@ -82,7 +82,8 @@ async function saveVoiceSample(file, fields = {}) {
 class TtsController {
   async getProviders(req, res) {
     try {
-      res.json({ data: await ttsService.getProviders() });
+      const refresh = parseBoolean(req.query.refresh, false);
+      res.json({ data: await ttsService.getProviders({ refresh }) });
     } catch (error) {
       res.status(500).json({ error: error.message });
     }
@@ -90,7 +91,8 @@ class TtsController {
 
   async getProviderStatuses(req, res) {
     try {
-      const statuses = await ttsService.getProviderStatuses();
+      const refresh = parseBoolean(req.query.refresh, false);
+      const statuses = await ttsService.getProviderStatuses({ refresh });
       res.json({ data: statuses });
     } catch (error) {
       res.status(500).json({ error: error.message });
@@ -104,8 +106,9 @@ class TtsController {
       const limit = parseInt(req.query.limit, 10) || 50;
       const offset = parseInt(req.query.offset, 10) || 0;
       const status = req.query.status;
+      const refresh = parseBoolean(req.query.refresh, false);
 
-      const result = await ttsService.listVoices({ provider, kind, limit, offset, status });
+      const result = await ttsService.listVoices({ provider, kind, limit, offset, status, refresh });
       res.json({ data: normalizePagedVoices(result, limit, offset) });
     } catch (error) {
       res.status(500).json({ error: error.message });
@@ -237,6 +240,7 @@ class TtsController {
       }
 
       await voiceProfileRepository.delete(voiceProfileId);
+      ttsService.invalidateCache({ scope: 'voices' });
       res.json({ data: { deleted: true, remote: remoteResults } });
     } catch (error) {
       res.status(500).json({ error: error.message });
@@ -293,6 +297,7 @@ class TtsController {
         );
       }
 
+      ttsService.invalidateCache({ provider: cloneProvider || undefined, scope: 'voices' });
       res.status(201).json({
         message: shouldClone ? 'Voice profile created and clone job started' : 'Voice profile created',
         data: {
@@ -354,6 +359,7 @@ class TtsController {
         }
       );
 
+      ttsService.invalidateCache({ provider, scope: 'voices' });
       res.status(202).json({
         message: 'Voice clone job started',
         data: {
@@ -399,6 +405,7 @@ class TtsController {
         }
       );
 
+      ttsService.invalidateCache({ provider, scope: 'voices' });
       res.status(202).json({
         message: 'Voice clone job started',
         data: {

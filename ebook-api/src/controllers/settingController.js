@@ -1,6 +1,7 @@
 const { systemSettingRepository, aiConfigRepository, ttsConfigRepository } = require('../repositories');
 const fishAudioCatalogService = require('../services/fishAudioCatalogService');
 const fishAudioService = require('../services/fishAudioService');
+const ttsVoiceCache = require('../services/tts/ttsVoiceCache');
 
 const TTS_PROVIDERS = new Set(['mosi', 'fish_audio', 'fish_audio_self_hosted']);
 
@@ -57,6 +58,7 @@ class SettingController {
         await systemSettingRepository.upsert(key, String(value ?? ''));
       }
 
+      ttsVoiceCache.invalidate();
       res.json({ message: 'System settings saved successfully' });
     } catch (error) {
       res.status(500).json({ error: error.message });
@@ -204,6 +206,7 @@ class SettingController {
         is_active: Boolean(is_active)
       });
 
+      ttsVoiceCache.invalidate({ provider });
       res.status(201).json({ message: 'TTS configuration created successfully', id });
     } catch (error) {
       res.status(error.statusCode || 500).json({ error: error.message });
@@ -231,6 +234,7 @@ class SettingController {
         return res.status(404).json({ error: 'TTS configuration not found or no changes made' });
       }
 
+      ttsVoiceCache.invalidate({ provider: updates.provider || undefined });
       res.json({ message: 'TTS configuration updated successfully' });
     } catch (error) {
       res.status(error.statusCode || 500).json({ error: error.message });
@@ -244,6 +248,7 @@ class SettingController {
       if (!success) {
         return res.status(404).json({ error: 'TTS configuration not found' });
       }
+      ttsVoiceCache.invalidate();
       res.json({ message: 'TTS configuration deleted successfully' });
     } catch (error) {
       res.status(500).json({ error: error.message });
@@ -259,6 +264,7 @@ class SettingController {
       }
 
       await ttsConfigRepository.setActive(id);
+      ttsVoiceCache.invalidate({ provider: config.provider });
       res.json({ message: 'TTS configuration activated successfully' });
     } catch (error) {
       res.status(500).json({ error: error.message });

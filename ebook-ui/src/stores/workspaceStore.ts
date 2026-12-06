@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import request from '@/api/request';
-import { fetchTtsVoicePage } from '@/api/voices';
+import { useVoiceCatalogStore } from '@/stores/voiceCatalogStore';
 
 type LeftTab = 'chapters' | 'voices';
 
@@ -223,8 +223,11 @@ export const useWorkspaceStore = defineStore('workspace', {
 
     // 合并后的所有音色（扁平化，用于反查名称）
     allVoicesFlat(state): VoiceOption[] {
+      const voiceCatalogStore = useVoiceCatalogStore();
+      const systemVoices = voiceCatalogStore.platformLoaded ? voiceCatalogStore.systemVoices : state.systemVoices;
+      const customVoices = voiceCatalogStore.platformLoaded ? voiceCatalogStore.customVoices : state.customVoices;
       return [
-        ...state.systemVoices.map((v: any) => ({
+        ...systemVoices.map((v: any) => ({
           id: v.provider_voice_id || v.voiceId || v.id,
           name: v.name || v.voiceName,
           provider: v.provider || 'mosi',
@@ -232,7 +235,7 @@ export const useWorkspaceStore = defineStore('workspace', {
           voice_profile_id: v.voice_profile_id,
           status: v.status || 'ACTIVE',
         })),
-        ...state.customVoices.map((v: any) => ({
+        ...customVoices.map((v: any) => ({
           id: v.provider_voice_id || v.voice_id || v.id,
           name: v.name || v.voiceName || '未命名',
           provider: v.provider || 'mosi',
@@ -245,21 +248,24 @@ export const useWorkspaceStore = defineStore('workspace', {
 
     // 分组音色选项（用于 <select> optgroup 渲染）
     allVoicesGrouped(state): { label: string; options: { value: string; label: string; source: string }[] }[] {
+      const voiceCatalogStore = useVoiceCatalogStore();
+      const systemVoices = voiceCatalogStore.platformLoaded ? voiceCatalogStore.systemVoices : state.systemVoices;
+      const customVoices = voiceCatalogStore.platformLoaded ? voiceCatalogStore.customVoices : state.customVoices;
       const groups = [];
-      if (state.systemVoices.length > 0) {
+      if (systemVoices.length > 0) {
         groups.push({
           label: '系统预置',
-          options: state.systemVoices.map((v: any) => ({
+          options: systemVoices.map((v: any) => ({
             value: v.provider_voice_id || v.voiceId || v.id,
             label: v.name || v.voiceName,
             source: 'system',
           })),
         });
       }
-      if (state.customVoices.length > 0) {
+      if (customVoices.length > 0) {
         groups.push({
           label: '我的克隆',
-          options: state.customVoices.map((v: any) => ({
+          options: customVoices.map((v: any) => ({
             value: v.provider_voice_id || v.voice_id || v.id,
             label: v.name || v.voiceName || '未命名',
             source: 'clone',
@@ -453,27 +459,14 @@ export const useWorkspaceStore = defineStore('workspace', {
       }
     },
 
-    // 统一加载音色列表（系统 + 克隆），避免多组件重复请求
-    async fetchVoices() {
-      if (this.voicesLoaded) return;
+    // 统一加载音色列表（系统 + 克隆），复用共享音色缓存并去重并发请求
+    async fetchVoices(options: { force?: boolean } = {}) {
+      const voiceCatalogStore = useVoiceCatalogStore();
       try {
-        const providersRes = await request.get('/tts/providers');
-        const providers = providersRes.data?.length
-          ? providersRes.data.map((provider: any) => provider.provider).filter(Boolean)
-          : ['mosi'];
-        const results = await Promise.all(providers.flatMap((provider: string) => ([
-          fetchTtsVoicePage({ provider, kind: 'system' }).then((page) => page.voices).catch(() => []),
-          fetchTtsVoicePage({ provider, kind: 'clone' }).then((page) => page.voices).catch(() => []),
-        ])));
-        this.systemVoices = [];
-        this.customVoices = [];
-        providers.forEach((provider: string, index: number) => {
-          const systemVoices = results[index * 2] || [];
-          const customVoices = results[index * 2 + 1] || [];
-          this.systemVoices.push(...systemVoices.map((voice: any) => ({ ...voice, provider: voice.provider || provider })));
-          this.customVoices.push(...customVoices.map((voice: any) => ({ ...voice, provider: voice.provider || provider })));
-        });
-        this.voicesLoaded = true;
+        await voiceCatalogStore.ensurePlatformVoices({ force: Boolean(options.force) });
+        this.systemVoices = voiceCatalogStore.systemVoices;
+        this.customVoices = voiceCatalogStore.customVoices;
+        this.voicesLoaded = voiceCatalogStore.platformLoaded;
       } catch (err) {
         console.error('Failed to fetch voices:', err);
       }
@@ -598,6 +591,7 @@ export const useWorkspaceStore = defineStore('workspace', {
           char.voice_profile_id = binding.voice_profile_id || null;
           char.binding_mode = binding.voice_profile_id ? 'voice_profile' : 'provider_voice';
         }
+        useVoiceCatalogStore().invalidateVoiceUsage(id);
       } catch (err) {
         console.error('Failed to save voice binding:', err);
         throw err;
@@ -622,6 +616,7 @@ export const useWorkspaceStore = defineStore('workspace', {
           char.provider_voice_id = null;
           char.voice_source = null;
         }
+        useVoiceCatalogStore().invalidateVoiceUsage(id);
       } catch (err) {
         console.error('Failed to delete voice binding:', err);
         throw err;
